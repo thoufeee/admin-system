@@ -12,8 +12,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/thoufeee/admin-system/clients"
 	"github.com/thoufeee/admin-system/config"
 	"github.com/thoufeee/admin-system/db"
+	"github.com/thoufeee/admin-system/handlers"
+	"github.com/thoufeee/admin-system/routes"
+	"github.com/thoufeee/admin-system/services"
 )
 
 // entry
@@ -24,6 +28,7 @@ func main() {
 	}
 }
 
+// run
 func run() error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(log)
@@ -39,16 +44,42 @@ func run() error {
 
 	database, err := db.ConnectPostgres(cfg, log)
 	if err != nil {
-		return err
+		return fmt.Errorf("database connection failed: %w", err)
 	}
 	defer db.ClosePostgres(log)
 
-	router := gin.New()
-	router.Use(gin.Recovery())
+	// Auth Service client
+	authClient := clients.NewAuthClient(cfg.AuthServiceURL)
 
+	// Services
+	trainerService := services.NewTrainerService(
+		authClient,
+		log,
+	)
+
+	// Handlers
+	trainerHandler := handlers.NewTrainerHandler(
+		trainerService,
+		log,
+	)
+
+	// Router
+	router := gin.New()
+	router.Use(
+		gin.Recovery(),
+		routes.SlogLogger(log),
+	)
+
+	// Health endpoint
 	router.GET("/health", func(c *gin.Context) {
 		sqlDB, err := database.DB()
 		if err != nil || sqlDB.PingContext(c.Request.Context()) != nil {
+			log.ErrorContext(
+				c.Request.Context(),
+				"database health check failed",
+				slog.Any("error", err),
+			)
+
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"status":   "unhealthy",
 				"database": "disconnected",
@@ -62,6 +93,14 @@ func run() error {
 			"database": "connected",
 		})
 	})
+
+	// Register application routes
+	routes.Register(
+		router,
+		cfg,
+		trainerHandler,
+		log,
+	)
 
 	server := &http.Server{
 		Addr:              ":" + cfg.AppPort,
@@ -79,7 +118,10 @@ func run() error {
 	serverErr := make(chan error, 1)
 
 	go func() {
-		log.Info("admin HTTP server started", "port", cfg.AppPort)
+		log.Info(
+			"admin HTTP server started",
+			slog.String("port", cfg.AppPort),
+		)
 
 		if err := server.ListenAndServe(); err != nil &&
 			!errors.Is(err, http.ErrServerClosed) {
