@@ -32,6 +32,9 @@ type Config struct {
 	NATSConnectTimeout time.Duration
 	NATSReconnectWait  time.Duration
 	NATSMaxReconnects  int
+
+	// auth system
+	AuthServiceURL string
 }
 
 // load config
@@ -83,6 +86,8 @@ func LoadConfig() (*Config, error) {
 		NATSConnectTimeout: natsConnectTimeout,
 		NATSReconnectWait:  natsReconnectWait,
 		NATSMaxReconnects:  natsMaxReconnects,
+
+		AuthServiceURL: os.Getenv("AUTH_SERVICE_URL"),
 	}
 
 	if cfg.DBUser == "" {
@@ -101,6 +106,10 @@ func LoadConfig() (*Config, error) {
 
 	if _, err := strconv.Atoi(cfg.DBPort); err != nil {
 		return nil, fmt.Errorf("invalid DB_PORT: %w", err)
+	}
+
+	if cfg.AuthServiceURL == "" {
+		return nil, fmt.Errorf("AUTH_SERVICE_URL is required")
 	}
 
 	if _, err := time.LoadLocation(cfg.DBTimezone); err != nil {
