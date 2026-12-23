@@ -9,20 +9,24 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/thoufeee/admin-system/services"
+	"github.com/thoufeee/common-system/middleware"
 )
 
 // trainer handler model
 type TrainerHandler struct {
 	trainerService *services.TrainerService
+	auditService   *services.AuditService
 	logger         *slog.Logger
 }
 
 func NewTrainerHandler(
 	trainerService *services.TrainerService,
+	auditService *services.AuditService,
 	logger *slog.Logger,
 ) *TrainerHandler {
 	return &TrainerHandler{
 		trainerService: trainerService,
+		auditService:   auditService,
 		logger:         logger,
 	}
 }
@@ -136,21 +140,45 @@ func (h *TrainerHandler) updateTrainerStatus(
 		return
 	}
 
+	actorID := middleware.GetUserID(ctx)
+	if actorID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"success": false,
+			"message": "Admin identity not found",
+		})
+		return
+	}
+
 	var err error
-	action := "rejected"
+	var action string
+	var newStatus string
 
 	if approve {
-		action = "approved"
-		err = h.trainerService.ApproveTrainer(ctx, token, trainerID)
+		action = "trainer.approved"
+		newStatus = "APPROVED"
+
+		err = h.trainerService.ApproveTrainer(
+			ctx,
+			token,
+			trainerID,
+		)
 	} else {
-		err = h.trainerService.RejectTrainer(ctx, token, trainerID)
+		action = "trainer.rejected"
+		newStatus = "REJECTED"
+
+		err = h.trainerService.RejectTrainer(
+			ctx,
+			token,
+			trainerID,
+		)
 	}
 
 	if err != nil {
 		h.logger.ErrorContext(
 			ctx,
-			"admin trainer status update failed",
+			"trainer status update failed",
 			slog.String("trainer_id", trainerID),
+			slog.String("admin_id", actorID),
 			slog.String("action", action),
 			slog.Any("error", err),
 		)
@@ -162,16 +190,43 @@ func (h *TrainerHandler) updateTrainerStatus(
 		return
 	}
 
+	// Record the successful operation
+	auditErr := h.auditService.Record(
+		ctx,
+		actorID,
+		action,
+		"trainer",
+		trainerID,
+		"Admin updated trainer status",
+		map[string]interface{}{
+			"status": newStatus,
+		},
+		c.ClientIP(),
+		c.Request.UserAgent(),
+	)
+
+	if auditErr != nil {
+		// Auth Service has already completed the operation
+		h.logger.ErrorContext(
+			ctx,
+			"trainer status updated but audit logging failed",
+			slog.String("trainer_id", trainerID),
+			slog.String("admin_id", actorID),
+			slog.Any("error", auditErr),
+		)
+	}
+
 	h.logger.InfoContext(
 		ctx,
 		"admin trainer status updated",
 		slog.String("trainer_id", trainerID),
-		slog.String("action", action),
-		slog.String("admin_id", c.GetString("user_id")),
+		slog.String("admin_id", actorID),
+		slog.String("status", newStatus),
 	)
 
 	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "Trainer " + action + " successfully",
+		"success":      true,
+		"message":      "Trainer status updated successfully",
+		"audit_logged": auditErr == nil,
 	})
 }
