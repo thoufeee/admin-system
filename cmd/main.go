@@ -16,6 +16,7 @@ import (
 	"github.com/thoufeee/admin-system/config"
 	"github.com/thoufeee/admin-system/db"
 	"github.com/thoufeee/admin-system/handlers"
+	"github.com/thoufeee/admin-system/repository"
 	"github.com/thoufeee/admin-system/routes"
 	"github.com/thoufeee/admin-system/services"
 )
@@ -48,8 +49,15 @@ func run() error {
 	}
 	defer db.ClosePostgres(log)
 
+	if err := db.RunMigrations(database, log); err != nil {
+		return fmt.Errorf("database migration failed: %w", err)
+	}
+
 	// Auth Service client
 	authClient := clients.NewAuthClient(cfg.AuthServiceURL)
+
+	// repository
+	auditRepo := repository.NewAdminAuditRepository(database)
 
 	// Services
 	trainerService := services.NewTrainerService(
@@ -57,9 +65,15 @@ func run() error {
 		log,
 	)
 
+	auditService := services.NewAuditService(
+		auditRepo,
+		log,
+	)
+
 	// Handlers
 	trainerHandler := handlers.NewTrainerHandler(
 		trainerService,
+		auditService,
 		log,
 	)
 
