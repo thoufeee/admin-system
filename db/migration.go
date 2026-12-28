@@ -12,6 +12,8 @@ import (
 func RunMigrations(database *gorm.DB, log *slog.Logger) error {
 	err := database.AutoMigrate(
 		&models.AdminAuditLog{},
+		&models.ProcessedEvent{},
+		&models.AdminUser{},
 	)
 	if err != nil {
 		log.Error("database migration failed", "error", err)
