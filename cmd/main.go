@@ -14,11 +14,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/thoufeee/admin-system/clients"
 	"github.com/thoufeee/admin-system/config"
+	"github.com/thoufeee/admin-system/consumers"
 	"github.com/thoufeee/admin-system/db"
 	"github.com/thoufeee/admin-system/handlers"
 	"github.com/thoufeee/admin-system/repository"
 	"github.com/thoufeee/admin-system/routes"
 	"github.com/thoufeee/admin-system/services"
+	"github.com/thoufeee/common-system/nats"
 )
 
 // entry
@@ -53,11 +55,62 @@ func run() error {
 		return fmt.Errorf("database migration failed: %w", err)
 	}
 
+	//  NATS connection
+	natsClient, err := clients.NewNATSClient(cfg, log)
+	if err != nil {
+		return fmt.Errorf("NATS connection failed: %w", err)
+	}
+
+	defer func() {
+		if err := natsClient.Close(); err != nil {
+			log.Error(
+				"failed to close NATS connection",
+				slog.Any("error", err),
+			)
+		}
+	}()
+
 	// Auth Service client
 	authClient := clients.NewAuthClient(cfg.AuthServiceURL)
 
 	// repository
 	auditRepo := repository.NewAdminAuditRepository(database)
+	userRepo := repository.NewAdminUserRepository(database)
+	processedEventRepo := repository.NewProcessedEventRepository(database)
+
+	// idemoptency
+	idempotencyStore := consumers.NewAdminIdempotencyStore(
+		database,
+		processedEventRepo,
+		log,
+	)
+	// consumer
+	userConsumer := consumers.NewUserConsumer(
+		userRepo,
+		log,
+	)
+
+	userConsumerConfig := nats.ConsumerConfig{
+		Stream:        "FITNESS_EVENTS",
+		Durable:       "admin-user-created",
+		Subject:       nats.SubjectUserCreated,
+		MaxDeliver:    5,
+		AckWait:       30 * time.Second,
+		MaxAckPending: 100,
+		Source:        cfg.NATSClientName,
+		RetryDelay:    5 * time.Second,
+		Store:         idempotencyStore,
+	}
+
+	consumerCtx, cancelConsumer := context.WithCancel(context.Background())
+	defer cancelConsumer()
+
+	consumerErrors := natsClient.StartConsumer(
+		consumerCtx,
+		userConsumerConfig,
+		userConsumer.HandleUserCreated,
+		log,
+	)
 
 	// Services
 	trainerService := services.NewTrainerService(
@@ -86,17 +139,33 @@ func run() error {
 
 	// Health endpoint
 	router.GET("/health", func(c *gin.Context) {
-		sqlDB, err := database.DB()
-		if err != nil || sqlDB.PingContext(c.Request.Context()) != nil {
-			log.ErrorContext(
-				c.Request.Context(),
-				"database health check failed",
-				slog.Any("error", err),
-			)
+		sqlDB, dbErr := database.DB()
 
+		if dbErr != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{
 				"status":   "unhealthy",
 				"database": "disconnected",
+				"nats":     natsClient.Health(),
+			})
+			return
+		}
+
+		if err := sqlDB.PingContext(c.Request.Context()); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"status":   "unhealthy",
+				"database": "disconnected",
+				"nats":     natsClient.Health(),
+			})
+			return
+		}
+
+		natsHealthy := natsClient.Health()
+
+		if !natsHealthy {
+			c.JSON(http.StatusServiceUnavailable, gin.H{
+				"status":   "unhealthy",
+				"database": "connected",
+				"nats":     false,
 			})
 			return
 		}
@@ -105,6 +174,7 @@ func run() error {
 			"status":   "healthy",
 			"service":  "admin-service",
 			"database": "connected",
+			"nats":     true,
 		})
 	})
 

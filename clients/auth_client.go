@@ -15,7 +15,7 @@ import (
 	"github.com/thoufeee/admin-system/dto"
 )
 
-// auth  client model
+// auth  client model (rest)
 type AuthClient struct {
 	baseURL    string
 	httpClient *http.Client
